@@ -1160,7 +1160,7 @@ jobs:
         working-directory: site
 
   test-e2e:
-    runs-on: ${{ github.repository_owner == 'coder' && 'depot-ubuntu-22.04-8' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository_owner == 'coder' && 'coldtea-boba' || 'ubuntu-latest' }}
     needs: changes
     strategy:
       fail-fast: false
@@ -1184,7 +1184,9 @@ jobs:
       - name: Set up mise tools
         uses: ./.github/actions/setup-mise
         with:
-          install-args: "go node pnpm"
+          # e2e/setup/preflight.ts needs terraform, which the Depot image
+          # had and Boba's ubuntu-24.04 image does not.
+          install-args: "go node pnpm terraform"
 
       - name: Install pnpm dependencies
         uses: ./.github/actions/pnpm-install
@@ -1224,25 +1226,32 @@ jobs:
             coder-e2e-cache-${{ runner.os }}-
 
       # Run tests that don't require a premium license without a premium license
-      - run: pnpm playwright:test --forbid-only --workers "$PLAYWRIGHT_WORKERS"
+      - uses: coldteadotai/boba@v1
         if: ${{ !matrix.variant.premium }}
         env:
           DEBUG: pw:api
+        with:
+          working-directory: site
+          config: site/e2e/playwright.config.ts
           # Each worker drives its own Chromium, which uses most of the CPU.
           # Three workers leave the 8 vCPU runner about 20% idle at p90.
           # Other repository owners run on smaller GitHub-hosted runners.
-          PLAYWRIGHT_WORKERS: ${{ github.repository_owner == 'coder' && '3' || '1' }}
-        working-directory: site
+          playwright-args: --forbid-only --workers ${{ github.repository_owner == 'coder' && '3' || '1' }}
+          outputs: site/e2e/test-results
 
       # Run all of the tests with a premium license. These have not been
       # measured with more than one worker, so they keep one.
-      - run: pnpm playwright:test --forbid-only --workers 1
+      - uses: coldteadotai/boba@v1
         if: ${{ matrix.variant.premium }}
         env:
           DEBUG: pw:api
           CODER_E2E_LICENSE: ${{ secrets.CODER_E2E_LICENSE }}
           CODER_E2E_REQUIRE_PREMIUM_TESTS: "1"
-        working-directory: site
+        with:
+          working-directory: site
+          config: site/e2e/playwright.config.ts
+          playwright-args: --forbid-only --workers 1
+          outputs: site/e2e/test-results
 
       - name: Save e2e Coder release binary cache
         # Only the default branch is trusted to write the cache, so PR runs
@@ -1261,7 +1270,7 @@ jobs:
           name: playwright-artifacts-${{ matrix.variant.name }}-${{ github.sha }}
           path: |
             ./site/test-results/**
-            ./site/playwright-report/**
+            ${{ runner.temp }}/boba-report/**
           retention-days: 7
 
       - name: Publish Playwright failure summary
