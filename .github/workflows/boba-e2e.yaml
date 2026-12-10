@@ -1,0 +1,95 @@
+# Boba benchmark copy of the test-e2e job in ci.yaml at d327f39.
+# Started by hand only.
+name: ci test-e2e (Boba benchmark)
+
+on:
+  workflow_dispatch:
+    inputs:
+      turbo:
+        description: Run on Boba Turbo
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-e2e:
+    runs-on: coldtea-boba
+    timeout-minutes: 20
+    name: test-e2e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up mise tools
+        uses: ./.github/actions/setup-mise
+        with:
+          # e2e/setup/preflight.ts needs terraform, which the Depot image
+          # had and Boba's ubuntu-24.04 image does not.
+          install-args: "go node pnpm terraform"
+
+      - name: Install pnpm dependencies
+        uses: ./.github/actions/pnpm-install
+
+      # Assume that the checked-in versions are up-to-date
+      - run: make gen/mark-fresh
+        name: make gen
+
+      # Their value for repository_owner == 'coder'.
+      - run: pnpm build
+        env:
+          NODE_OPTIONS: --max_old_space_size=8192
+        working-directory: site
+
+      - name: Download Go modules
+        run: ./.github/scripts/retry.sh --timeout 120 -- go mod download
+
+      - run: make site/e2e/bin/coder
+        name: make coder
+
+      - run: pnpm exec playwright install chromium
+        working-directory: site
+
+      - name: Restore e2e Coder release binary cache
+        id: coder-e2e-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: ${{ github.event_name != 'pull_request' }}
+          path: /tmp/coder-e2e-cache
+          key: coder-e2e-cache-${{ runner.os }}-${{ hashFiles('site/e2e/constants.ts') }}
+          restore-keys: |
+            coder-e2e-cache-${{ runner.os }}-
+
+      # Was: pnpm playwright:test --forbid-only --workers "$PLAYWRIGHT_WORKERS"
+      # (in site/, PLAYWRIGHT_WORKERS=3 for repository_owner == 'coder').
+      - uses: coldteadotai/boba@v1
+        env:
+          DEBUG: pw:api
+        with:
+          working-directory: site
+          config: site/e2e/playwright.config.ts
+          playwright-args: --forbid-only --workers 3
+          outputs: site/e2e/test-results
+          turbo: ${{ inputs.turbo }}
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-artifacts-test-e2e-${{ github.sha }}
+          path: |
+            ./site/test-results/**
+            ${{ runner.temp }}/boba-report/**
+          retention-days: 7
+
+      - name: Upload debug log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coderd-debug-logs-test-e2e-${{ github.sha }}
+          path: ./site/e2e/test-results/debug.log
+          retention-days: 7
