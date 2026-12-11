@@ -66,6 +66,8 @@ jobs:
 
       # Was: pnpm playwright:test --forbid-only --workers "$PLAYWRIGHT_WORKERS"
       # (in site/, PLAYWRIGHT_WORKERS=3 for repository_owner == 'coder').
+      - name: Canary marker
+        run: echo canary
       - uses: coldteadotai/boba@v1
         env:
           DEBUG: pw:api
